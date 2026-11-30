@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities in cron-sanity-checker by email to security@errant.solutions (see also
+Please report suspected vulnerabilities in cron-sanity-checker by email to security@support.errant.solutions (see also
 https://errant.solutions/.well-known/security.txt). Include the version (`cron-sanity-checker --version`), what you
 ran, and what you expected to happen. Please do not open a public issue for a vulnerability.
 
