@@ -25,6 +25,9 @@ A plain `crontab -e` syntax check won't catch any of these — this tool does:
   `$TZ`) it warns about run times that don't exist on the spring-forward day (skipped
   or moved, depending on the daemon) or happen twice on the fall-back day. Needs
   Python 3.9+ (zoneinfo).
+- **Six-field schedules** — a sixth field made only of schedule characters (`*`, `*/5`, `2027`, `mon-fri`),
+  as in Quartz/Spring `0 */5 * * * *` or a trailing year, is warned about: cron has five time fields and
+  then the command, so that field would run as the command.
 - **Plain-English description** of every schedule, e.g. `30 2 * * 1-5` ->
   "At 02:30 on Monday through Friday".
 - **systemd timers** — `--oncalendar 'Mon..Fri *-*-* 02:30'` translates an
@@ -41,7 +44,7 @@ scoop install errant-tools/cron-sanity-checker                 # after: scoop bu
 ```
 
 Or download the single file (stdlib-only Python 3.8+) and run it directly:
-`curl -fsSLO https://errant.solutions/downloads/cron_sanity_checker.py && python3 cron_sanity_checker.py --help`.
+`curl -fsSLO https://errant.solutions/downloads/cron-sanity-checker.py && python3 cron-sanity-checker.py --help`.
 Every [release](https://git.canutethegreat.com/CanuteTheGreat/cron-sanity-checker/releases) has a changelog, the wheel, the sdist and a `SHA256SUMS` file.
 The checksums are signed (`SHA256SUMS.asc`). Verify: `gpg --verify SHA256SUMS.asc SHA256SUMS` (key: https://errant.solutions/signing-key.asc, fingerprint `5439 3549 39B9 C055 2A68  E9BB E323 A6A3 AC0A 6506`, also in `keys/release-signing.asc`).
 Not on PyPI yet, so plain `pipx install cron-sanity-checker` doesn't work until it's published there.
@@ -72,6 +75,10 @@ given local time instead of now. Schedule macros (`@yearly`, `@annually`, `@mont
 
 Exit codes (the shared Errant Solutions CLI contract, see [docs/CLI-CONTRACT.md](docs/CLI-CONTRACT.md)): `0` = no errors (warnings still possible), `1` = at least one error found
 (or no job lines), `2` = usage error (no input, unreadable `--file`, bad `--from`/`--tz`), `3` = unexpected runtime error.
+
+There is no `--fail-on`: the result is not a severity (any error exits 1, warnings alone exit 0; read `"warnings"`
+in `--json` to fail on those). A mistyped option is an error with a suggestion (`--jsn` -> "did you mean --json?"), and
+option abbreviations are not accepted.
 
 ## Example
 

@@ -44,7 +44,7 @@ class TestExitCodes(unittest.TestCase):
             rc, out, err = cli(*args)
             self.assertEqual(rc, 2, args)
             self.assertEqual(out, "", args)
-            self.assertIn("usage:", err)
+            self.assertRegex(err.strip(), r"^cron-sanity-checker: error: .+ \(.+\)$", args)
 
     def test_no_input_is_2(self):
         rc, out, err = cli()
@@ -54,7 +54,7 @@ class TestExitCodes(unittest.TestCase):
     def test_missing_file_is_2(self):
         rc, out, err = cli("--file", os.path.join(tempfile.gettempdir(), "no-such-crontab-file.xyz"))
         self.assertEqual((rc, out), (2, ""))
-        self.assertIn("can't read --file", err)
+        self.assertIn("cannot read --file", err)
 
     def test_unexpected_error_is_3_on_stderr_not_a_traceback_exit_1(self):
         buf = io.StringIO()

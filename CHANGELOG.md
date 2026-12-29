@@ -2,6 +2,12 @@
 
 All notable changes. Versions are git tags; each tag has a Forgejo release with checksums.
 
+## 1.4.0 - 2026-12-29
+
+- Warns when a six-field schedule has a sixth field that is not a command (`0 */5 * * * *`, `0 0 1 1 * 2027`, `0 0 * * * mon-fri`): cron has five time fields, so that field would run as the command. A real command such as `/bin/true` or `mon.sh` never warns.
+- One command-line standard for all Errant tools (errant-solutions-web `docs/CLI-STANDARD.md`): `--help` is at most 80 columns, starts with one plain sentence, has an Examples block and one Exit codes table; a mistyped option says `did you mean ...?`; option abbreviations (`--show` for `--show-next`) are no longer accepted; errors read `cron-sanity-checker: error: <what> (<what to do>)`; no arguments prints the help on stderr and exits 2. Exit codes are unchanged. The tool has no `--fail-on`, and `--help` says so.
+- The single-file download is `cron-sanity-checker.py` (the old `cron_sanity_checker.py` still redirects).
+
 ## 1.3.0 - 2026-11-23
 
 - Shared CLI contract across the Errant Solutions tools ([docs/CLI-CONTRACT.md](docs/CLI-CONTRACT.md)): exit 0 clean, 1 findings, 2 usage/input error, 3 unexpected runtime error (an uncaught exception used to be a traceback with exit 1). Exit codes this tool already documented for other cases are kept and marked legacy in the README.

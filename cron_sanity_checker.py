@@ -37,7 +37,7 @@ unreadable --file, bad --from), 3 = unexpected runtime error. --json prints one 
 schema_version, tool, version and exit_code; --quiet prints nothing on stdout.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 import argparse
 import calendar
@@ -224,6 +224,13 @@ def expand_field_with_step(raw, field_name, lo, hi, errors):
     return result
 
 
+# a sixth field made only of schedule characters or month/weekday names is a time field somebody put after the
+# five real ones (Quartz "0 */5 * * * *", year-last "0 0 1 1 * 2027"), not a command
+SIXTH_FIELD_RE = re.compile(
+    r"^(?:[0-9*/,?-]+|(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|sun|mon|tue|wed|thu|fri|sat)"
+    r"(?:[-,](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|sun|mon|tue|wed|thu|fri|sat))*))$", re.I)
+
+
 def analyze_line(raw_line, line_no, results):
     """Analyze a single cron schedule line. Returns dict with parsed info."""
     stripped = raw_line.strip()
@@ -261,6 +268,13 @@ def analyze_line(raw_line, line_no, results):
     command = tokens[5]
     errors = []
     warnings = []
+    sixth = command.split(None, 1)[0]
+    if SIXTH_FIELD_RE.match(sixth):
+        warnings.append(
+            f"line {line_no}: the sixth field '{sixth}' looks like a schedule field, not a command. Cron has "
+            f"exactly five time fields (minute hour day-of-month month day-of-week) and then the command; "
+            f"seconds-first or year-last six-field schedules (Quartz, Spring) are not cron syntax, so this "
+            f"line runs the command '{command}'")
 
     expanded = {}
     for (name, lo, hi), raw in zip(FIELD_SPECS, fields):
@@ -623,66 +637,309 @@ def dst_issues(fields, zone, start=None, days=400):
     return issues
 
 
+ERRANT_CLI_INFO = {  # read by ci/gen_tools_table.py and ci/conformance.py (docs/CLI-STANDARD.md)
+    "network": False,
+    "unreachable_exit": None,
+    "fail_on_aliases": {},
+    "legacy_flags": [],
+    "no_fail_on": "the result is not a severity: any error exits 1, warnings alone exit 0",
+}
+
+EXAMPLES = """\
+Examples:
+  $ cron-sanity-checker '*/5 * * * *'
+  $ cron-sanity-checker --file /etc/crontab --tz Europe/Berlin
+  $ cron-sanity-checker --oncalendar 'Mon..Fri *-*-* 02:30' --show-next 3
+  $ cron-sanity-checker --json '0 3 * * 1' > result.json
+
+Failing:
+  This tool has no --fail-on: every error finding exits 1, warnings alone exit
+  0. Use --json and read "warnings" to fail on those.
+
+Exit codes:
+  0  no errors (warnings are possible)
+  1  at least one error (or no job lines at all)
+  2  usage or input error (bad arguments, a file that cannot be read)
+  3  unexpected error
+"""
+
+
+def build_parser():
+    ap = ErrantParser(
+        prog="cron-sanity-checker",
+        description="Check cron schedule expressions for common mistakes.",
+        epilog=EXAMPLES)
+    ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    tgt = ap.add_argument_group("Target")
+    tgt.add_argument("expression", nargs="?",
+                     help="a single cron expression, quoted, e.g. '*/5 * * * *' (the command part is optional: "
+                          "'noop' is appended if you pass only 5 fields)")
+    tgt.add_argument("--file", metavar="FILE",
+                     help="check a crontab-style file (one job per line; CRON_TZ=/TZ= lines set the time zone "
+                          "for the lines after them)")
+    tgt.add_argument("--oncalendar", metavar="SPEC",
+                     help="check a systemd timer OnCalendar= expression instead (e.g. 'Mon..Fri *-*-* 02:30')")
+    tgt.add_argument("--tz", metavar="ZONE",
+                     help="IANA time zone the schedule runs in (e.g. America/New_York): enables DST gap and "
+                          "overlap warnings (default: CRON_TZ/TZ lines in --file, else $TZ)")
+    tgt.add_argument("--from", dest="start", metavar="'YYYY-MM-DD HH:MM'",
+                     help="compute --show-next run times (and DST checks) from this local time instead of now")
+    out = ap.add_argument_group("Output")
+    out.add_argument("--show-next", type=int, metavar="N", default=0,
+                     help="show the next N run times of each valid job (searches up to 30 years ahead)")
+    out.add_argument("--json", action="store_true", help="print one JSON document instead of text")
+    out.add_argument("-q", "--quiet", action="store_true",
+                     help="print nothing on stdout; the exit code (and errors on stderr) are the result")
+    return ap
+
+
+# BEGIN errant_cli
+# Shared command-line block of the Errant Solutions free tools (stdlib only, Python 3.8+).
+# Source of truth: errant-solutions-web/ci/errant_cli.py. It is vendored between the BEGIN/END markers
+# into every single-file tool by ci/sync-errant-cli.py: do not edit the copy in a tool, edit the source
+# and run the sync. Standard: errant-solutions-web/docs/CLI-STANDARD.md.
+import argparse as _ec_argparse
+import difflib as _ec_difflib
+import os as _ec_os
+import re as _ec_re
+import shutil as _ec_shutil
+import sys as _ec_sys
+import textwrap as _ec_textwrap
+
+ERRANT_CLI_VERSION = 1
+ERRANT_HELP_COLUMNS = 80
+ERRANT_FAIL_ON = ("high", "medium", "low", "never")
+
+
+def errant_error(prog, what, todo):
+    """The one error style: `<command>: error: <what> (<what to do>)` on stderr. Returns the line."""
+    line = "%s: error: %s (%s)" % (prog, what, todo)
+    print(line, file=_ec_sys.stderr)
+    return line
+
+
+def errant_selftest():
+    """Call first thing in main(): ERRANT_SELFTEST_CRASH=1 forces an unexpected error, so exit code 3 is testable."""
+    if _ec_os.environ.get("ERRANT_SELFTEST_CRASH"):
+        raise RuntimeError("forced by ERRANT_SELFTEST_CRASH")
+
+
+def errant_unexpected(prog, exc):
+    """The one line for an unexpected error (no traceback); returns the exit code 3."""
+    errant_error(prog, "unexpected %s: %s" % (type(exc).__name__, exc),
+                 "this is a bug in %s, please report it at https://errant.solutions/contact.html" % prog)
+    return 3
+
+
+def errant_legacy_exit(code, reason):
+    """One stderr line for an exit code kept for existing scripts, e.g. `exit 2 (legacy: unreachable target)`."""
+    print("exit %d (legacy: %s)" % (code, reason), file=_ec_sys.stderr)
+
+
+def errant_positive_seconds(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0.0
+    if not value > 0 or value != value or value == float("inf"):
+        raise _ec_argparse.ArgumentTypeError("must be a number of seconds above 0, e.g. 10")
+    return value
+
+
+def errant_add_timeout(parser, default=10.0, what="each network request"):
+    """`--timeout SECONDS` for every tool that talks to the network."""
+    return parser.add_argument("--timeout", type=errant_positive_seconds, default=default, metavar="SECONDS",
+                               help="give up on %s after SECONDS (default %g)" % (what, default))
+
+
+def errant_add_fail_on(parser, default, aliases=None, what="a finding", extra=""):
+    """The one `--fail-on` flag: high|medium|low|never. `aliases` maps a legacy value onto one of them
+    (accepted, documented in --help, same exit code as before). Read it with errant_fail_on(args.fail_on, aliases)."""
+    aliases = dict(aliases or {})
+    note = ""
+    if aliases:
+        note = " Also accepted: %s." % ", ".join("%s (= %s)" % (k, v) for k, v in sorted(aliases.items()))
+    return parser.add_argument(
+        "--fail-on", choices=list(ERRANT_FAIL_ON) + sorted(aliases), default=default,
+        metavar="{%s}" % ",".join(ERRANT_FAIL_ON),
+        help="exit 1 when %s is at or above this severity; never = always exit 0 for findings "
+             "(default %s).%s%s" % (what, default, note, (" " + extra) if extra else ""))
+
+
+def errant_fail_on(value, aliases=None):
+    """Map an accepted alias onto high|medium|low|never."""
+    return (aliases or {}).get(value, value)
+
+
+def errant_severity_reaches(severity, fail_on):
+    """True when `severity` (high|medium|low, any case) is at or above the canonical `fail_on` threshold."""
+    if fail_on == "never":
+        return False
+    order = {"low": 1, "medium": 2, "high": 3}
+    return order.get(str(severity).lower(), 0) >= order[fail_on]
+
+
+class ErrantFormatter(_ec_argparse.RawDescriptionHelpFormatter):
+    """Help at most 80 columns wide, whatever the terminal says; description and epilog are wrapped per
+    paragraph (a paragraph with an indented line, such as `Examples:` or `Exit codes:` blocks, is kept as written); a long {a,b,c} choice list is
+    shown as the option's name in the usage and spelled out in its help text."""
+
+    def __init__(self, prog, indent_increment=2, max_help_position=24, width=None):
+        if width is None:
+            width = min(_ec_shutil.get_terminal_size().columns, ERRANT_HELP_COLUMNS) - 2
+        super().__init__(prog, indent_increment, max_help_position, width)
+
+    def _fill_text(self, text, width, indent):
+        out = []
+        for para in _ec_re.split(r"\n\s*\n", text.strip("\n")):
+            lines = para.split("\n")
+            if lines[0][:1] in (" ", "\t", "$") or any(ln[:1] in (" ", "\t") for ln in lines[1:]):
+                out.append("\n".join(indent + ln if ln.strip() else ln for ln in lines))
+            else:
+                out.append(_ec_textwrap.fill(" ".join(p.strip() for p in lines), max(width, 20), initial_indent=indent,
+                                             subsequent_indent=indent, break_long_words=False, break_on_hyphens=False))
+        return "\n\n".join(out)
+
+    @staticmethod
+    def _long_choices(action):
+        return (action.metavar is None and action.choices is not None
+                and len(",".join(str(c) for c in action.choices)) > 24)
+
+    def _metavar_formatter(self, action, default_metavar):
+        if self._long_choices(action):
+            name = action.dest.upper() if action.option_strings else action.dest
+            return lambda tuple_size: (name,) * tuple_size
+        return super()._metavar_formatter(action, default_metavar)
+
+    def _get_help_string(self, action):
+        text = action.help or ""
+        if self._long_choices(action):
+            text += " (one of: %s)" % ", ".join(str(c) for c in action.choices)
+        return text
+
+
+class ErrantParser(_ec_argparse.ArgumentParser):
+    """argparse with the Errant standard behaviour: no abbreviations, did-you-mean for flags and choices,
+    help on stderr and exit 2 when nothing (or a required argument) is given, errors in the one style
+    `<command>: error: <what> (<what to do>)`, exit code 2 for every usage error."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        kwargs.setdefault("formatter_class", ErrantFormatter)
+        self._ec_help_on_empty = kwargs.pop("help_on_empty", True)
+        super().__init__(*args, **kwargs)
+
+    # -- helpers -------------------------------------------------------------------------------------------
+    def _ec_flags(self):
+        return sorted(f for a in self._actions for f in a.option_strings if f.startswith("--"))
+
+    def _ec_known(self):
+        return {f for a in self._actions for f in a.option_strings}
+
+    def _ec_hint(self):
+        return "run `%s --help`" % self.prog
+
+    def fail(self, what, todo=None):
+        """Usage error from tool code: `<command>: error: <what> (<todo>)`, exit 2."""
+        errant_error(self.prog, what, todo or self._ec_hint())
+        _ec_sys.exit(2)
+
+    def _ec_check_flags(self, args):
+        """Unknown flags are reported first (before a missing required argument hides them)."""
+        known = self._ec_known()
+        for tok in args:
+            if tok == "--":
+                return
+            if not tok.startswith("-") or tok == "-" or _ec_re.match(r"^-\d", tok):
+                continue
+            name = tok.split("=", 1)[0] if tok.startswith("--") else tok[:2]
+            if name in known:
+                continue
+            near = [f for f in self._ec_flags() if name.startswith("--") and f.startswith(name)][:3]  # an abbreviation
+            near = near or _ec_difflib.get_close_matches(name, self._ec_flags(), n=2, cutoff=0.6)
+            todo = ("did you mean %s? run `%s --help` for all options" % (" or ".join(near), self.prog)
+                    if near else self._ec_hint() + " for the options")
+            self.fail("unknown option %s" % name, todo)
+
+    # -- argparse hooks ------------------------------------------------------------------------------------
+    def parse_known_args(self, args=None, namespace=None):
+        argv = list(_ec_sys.argv[1:] if args is None else args)
+        if not argv and self._ec_help_on_empty and self.prefix_chars:
+            self.print_help(_ec_sys.stderr)
+            _ec_sys.exit(2)
+        self._ec_check_flags(argv)
+        return super().parse_known_args(argv, namespace)
+
+    def error(self, message):
+        m = _ec_re.match(r"the following arguments are required: (.*)$", message)
+        if m:
+            self.print_help(_ec_sys.stderr)
+            print(file=_ec_sys.stderr)
+            self.fail("missing required argument: %s" % m.group(1), "see the usage above")
+        m = _ec_re.match(r"unrecognized arguments: (.*)$", message)
+        if m:
+            self.fail("unexpected argument %s" % m.group(1).split()[0], self._ec_hint())
+        m = _ec_re.match(r"argument (.+?): invalid choice: '?(.*?)'? \(choose from (.*)\)$", message)
+        if m:
+            names, bad, shown = m.groups()
+            choices = [c.strip().strip("'") for c in shown.split(", ")]
+            near = _ec_difflib.get_close_matches(bad, choices, n=2, cutoff=0.5)
+            near = near or [c for c in choices if c.lower() == bad.lower()]
+            lead = "did you mean %s? " % " or ".join("'%s'" % n for n in near) if near else ""
+            self.fail("invalid value '%s' for %s" % (bad, names.split("/")[0]),
+                      "%schoose from %s" % (lead, ", ".join(choices)))
+        m = _ec_re.match(r"argument (.+?): expected (one argument|at least one argument|\d+ arguments?)$", message)
+        if m:
+            self.fail("%s needs a value" % m.group(1).split("/")[0], "for example `%s %s VALUE`; %s"
+                      % (self.prog, m.group(1).split("/")[0], self._ec_hint()))
+        m = _ec_re.match(r"argument (.+?): invalid (int|float|\w+) value: '?(.*?)'?$", message)
+        if m:
+            kind = {"int": "a whole number", "float": "a number"}.get(m.group(2), "a " + m.group(2))
+            self.fail("invalid value '%s' for %s" % (m.group(3), m.group(1).split("/")[0]), "expected " + kind)
+        m = _ec_re.match(r"argument (.+?): (.*)$", message)
+        if m:
+            self.fail("%s: %s" % (m.group(1).split("/")[0], m.group(2)), self._ec_hint())
+        self.fail(message, self._ec_hint())
+# END errant_cli
+
+
 def main(argv=None):
     """Entry point. Any unexpected exception is a runtime error (exit 3), never a bare traceback exit 1."""
     try:
+        errant_selftest()
         return _main(argv)
     except Exception as exc:  # SystemExit (argparse usage errors, exit 2) is not an Exception
-        print("cron-sanity-checker: error: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
-        return 3
+        return errant_unexpected("cron-sanity-checker", exc)
 
 
 def _main(argv=None):
-    ap = argparse.ArgumentParser(
-        prog="cron-sanity-checker",
-        description="Sanity-check cron schedule expressions for common footguns.",
-        epilog="Exit codes: 0 no errors (warnings possible), 1 at least one error (or no job lines), 2 usage error, 3 unexpected error.")
-    ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
-    ap.add_argument("expression", nargs="?",
-                    help="A single cron expression, quoted, e.g. '*/5 * * * *' "
-                         "(command portion optional -- dummy 'noop' is appended "
-                         "if you only pass 5 fields)")
-    ap.add_argument("--file", help="Path to a crontab-style file (one job per line; CRON_TZ=/TZ= lines set the "
-                                   "time zone for the lines after them)")
-    ap.add_argument("--oncalendar", metavar="SPEC",
-                    help="check a systemd timer OnCalendar= expression instead (e.g. 'Mon..Fri *-*-* 02:30')")
-    ap.add_argument("--tz", metavar="ZONE",
-                    help="IANA time zone the schedule runs in (e.g. America/New_York): enables DST gap/overlap "
-                         "warnings (default: CRON_TZ/TZ lines in --file, else $TZ)")
-    ap.add_argument("--show-next", type=int, metavar="N", default=0,
-                    help="Show the next N computed run times for each valid job "
-                         "(searches up to 30 years ahead)")
-    ap.add_argument("--from", dest="start", metavar="'YYYY-MM-DD HH:MM'",
-                    help="Compute --show-next run times (and DST checks) from this local time instead of now")
-    ap.add_argument("--json", action="store_true", help="machine-readable JSON output")
-    ap.add_argument("-q", "--quiet", action="store_true",
-                    help="print nothing on stdout; the exit code (and errors on stderr) are the result")
+    ap = build_parser()
     args = ap.parse_args(argv)
     start = None
     if args.start:
         try:
             start = datetime.datetime.strptime(args.start.strip(), "%Y-%m-%d %H:%M")
         except ValueError:
-            ap.error(f"--from must look like '2026-01-31 23:59', got '{args.start}'")
+            ap.fail(f"--from '{args.start}' is not a date and time", "write it like '2026-01-31 23:59'")
     if args.show_next < 0:
-        ap.error("--show-next must be >= 0")
+        ap.fail("--show-next must be 0 or more", "use --show-next 3 for the next three runs")
 
     default_tz = args.tz or os.environ.get("TZ") or None
     if default_tz and default_tz.startswith(":"):
         default_tz = default_tz[1:]
     if args.tz and load_zone(args.tz) is None:
-        ap.error(f"unknown time zone '{args.tz}' (or this Python has no zoneinfo/tzdata; needs 3.9+)")
+        ap.fail(f"unknown time zone '{args.tz}'", "use an IANA name such as Europe/Berlin; time zones need Python 3.9+ with tzdata")
 
     lines = []
     source = None
     if sum(bool(x) for x in (args.file, args.expression, args.oncalendar)) > 1:
-        ap.error("give one of: an expression, --file or --oncalendar")
+        ap.fail("an expression, --file and --oncalendar cannot be combined", "give exactly one of them")
     if args.file:
         try:
             with open(args.file) as f:
                 lines = f.readlines()
         except (OSError, UnicodeDecodeError) as e:
-            ap.error(f"can't read --file {args.file}: {e}")
+            ap.fail(f"cannot read --file {args.file}: {e}", "check the path and its permissions")
     elif args.oncalendar:
         try:
             lines = [oncalendar_to_cron(args.oncalendar) + " noop"]

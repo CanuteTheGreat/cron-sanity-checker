@@ -67,6 +67,15 @@
    ]
   },
   {
+   "id": "six-field",
+   "text": "Six-field schedules",
+   "tests": [
+    "tests/test_cli_standard.py::TestSixthField::test_quartz_seconds_first_warns",
+    "tests/test_cli_standard.py::TestSixthField::test_year_last_warns",
+    "tests/test_cli_standard.py::TestSixthField::test_real_commands_do_not_warn"
+   ]
+  },
+  {
    "id": "describe",
    "text": "Plain-English description",
    "tests": [
@@ -232,7 +241,7 @@
   },
   {
    "id": "install-download",
-   "text": "curl -fsSLO https://errant.solutions/downloads/cron_sanity_checker.py",
+   "text": "curl -fsSLO https://errant.solutions/downloads/cron-sanity-checker.py",
    "tests": [
     "ci/install-channels.sh#https://errant.solutions/downloads/$FILE"
    ]
@@ -253,5 +262,9 @@
     "ci/run-tests.sh#ci/check_claims.py"
    ]
   }
+ ],
+ "foreign_options": [
+  "--fail-on",
+  "--jsn"
  ]
 }
