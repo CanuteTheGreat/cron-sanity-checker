@@ -1,5 +1,8 @@
 # CLI contract (Errant Solutions free tools, contract version 1)
 
+Generated from errant-solutions-web `ci/tools.json` by `ci/gen_docs.py`; do not edit by hand (the check in CI is red when it
+differs). The standard behind it: errant-solutions-web `docs/CLI-STANDARD.md`.
+
 All Errant Solutions command-line tools follow the same contract, so they can be dropped
 into CI pipelines and cron jobs the same way.
 
@@ -10,11 +13,12 @@ into CI pipelines and cron jobs the same way.
 | 0 | Clean: nothing at or above the failure threshold (or, for a verifier, the check passed). |
 | 1 | Findings: at least one finding at or above the failure threshold (or the check failed). |
 | 2 | Usage or input error: bad or missing arguments, a file that does not exist or cannot be read or parsed. |
-| 3 | Runtime or network error: a target could not be reached, a DNS/API call failed, a required system tool is missing. |
+| 3 | Runtime or network error: a target could not be reached, a DNS/API call failed, a required system tool is missing, an unexpected error. |
 
-A tool that documented a different code for one of these cases before the contract existed keeps
-that code, so scripts do not break. Such differences are listed in the tool's own README under
-"Exit codes" (marked "legacy").
+A tool that used another code for one of these cases before the contract existed keeps that code, so
+scripts do not break; it prints one stderr line (`exit 2 (legacy: unreachable target)`) when it uses it, and the
+legacy code is removed in the next major version of the tool (not before 2027-07-01). Such differences are listed
+under the tool's name below and in its README under "Exit codes".
 
 ## Output
 
@@ -26,7 +30,8 @@ that code, so scripts do not break. Such differences are listed in the tool's ow
 - `--quiet` / `-q` writes nothing to stdout (no report, no JSON); only the exit code and any
   errors on stderr remain. Files requested explicitly (for example `--html FILE`) are still
   written.
-- Errors and warnings go to stderr, never to stdout, also with `--json`.
+- Errors and warnings go to stderr, never to stdout, also with `--json`. Every error line is
+  `<command>: error: <what happened> (<what to do>)`.
 - The JSON Schema for each tool's `--json` output is `schema/<tool>.schema.json` in the
   repository, and is checked by the test suite on every push.
 
@@ -34,10 +39,12 @@ that code, so scripts do not break. Such differences are listed in the tool's ow
 
 | Code | Meaning here |
 |------|--------------|
-| 0 | No errors in the schedule(s); warnings are still possible. |
-| 1 | At least one error was found, or the input contained no job lines. |
-| 2 | Usage or input error: no input, unreadable `--file`, bad `--from`, `--tz` or `--show-next`. |
-| 3 | Unexpected runtime error. |
+| 0 | no errors (warnings are possible) |
+| 1 | at least one error (or no job lines at all) |
+| 2 | usage or input error (bad arguments, a file that cannot be read) |
+| 3 | unexpected error |
+
+This tool has no `--fail-on`: the result is not a severity: any error exits 1, warnings alone exit 0.
 
 `--json` top-level keys: `schema_version`, `tool`, `version`, `exit_code`, `source`, `jobs`, `errors`, `warnings`.
 
