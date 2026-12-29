@@ -928,7 +928,7 @@ def _main(argv=None):
     if default_tz and default_tz.startswith(":"):
         default_tz = default_tz[1:]
     if args.tz and load_zone(args.tz) is None:
-        ap.fail(f"unknown time zone '{args.tz}'", "use an IANA name such as Europe/Berlin; time zones need Python 3.9+ with tzdata")
+        ap.fail(f"unknown time zone '{args.tz}'", "use an IANA name such as Europe/Berlin; this Python needs 3.9+ with tzdata for time zones")
 
     lines = []
     source = None
